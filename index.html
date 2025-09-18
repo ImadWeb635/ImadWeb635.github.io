@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Osu-lite</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+      background: linear-gradient(to bottom right, #111, #3b0066, #000);
+      color: white;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header {
+      padding: 1rem;
+      text-align: center;
+      font-size: 1.5rem;
+      font-weight: bold;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 1rem;
+    }
+    #gameCanvas {
+      width: 100%;
+      max-width: 800px;
+      height: 520px;
+      border: 2px solid rgba(255,255,255,0.2);
+      border-radius: 12px;
+      background: rgba(0,0,0,0.2);
+      display: block;
+      cursor: crosshair;
+    }
+    .controls {
+      margin-top: 1rem;
+      display: flex;
+      gap: 0.5rem;
+    }
+    button, select {
+      padding: 0.5rem 1rem;
+      border-radius: 6px;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button.start { background: #4ade80; color: black; }
+    button.stop { background: #ef4444; color: white; }
+    .stats {
+      margin-top: 1rem;
+      display: flex;
+      gap: 1rem;
+    }
+    .stat {
+      background: rgba(0,0,0,0.3);
+      padding: 0.5rem 1rem;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <header>Osu-lite — Click the moving targets</header>
+  <main>
+    <canvas id="gameCanvas"></canvas>
+    <div class="controls">
+      <select id="levelSelect">
+        <option value="easy">Easy</option>
+        <option value="medium">Medium</option>
+        <option value="extreme">Extreme</option>
+      </select>
+      <button id="startBtn" class="start">Start</button>
+      <button id="stopBtn" class="stop">Stop</button>
+    </div>
+    <div class="stats">
+      <div class="stat">Score: <span id="score">0</span></div>
+      <div class="stat">Hits: <span id="hits">0</span></div>
+      <div class="stat">Misses: <span id="misses">0</span></div>
+      <div class="stat">Time: <span id="timeLeft">30</span>s</div>
+    </div>
+  </main>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    let running = false;
+    let score = 0, hits = 0, misses = 0, timeLeft = 30;
+    let targets = [];
+    let lastSpawn = 0;
+    let startTime = 0;
+    let rafId = null;
+
+    const LEVELS = {
+      easy: { spawnInterval: 1200, speed: 60, size: 26, points: 100 },
+      medium: { spawnInterval: 800, speed: 110, size: 20, points: 150 },
+      extreme: { spawnInterval: 450, speed: 190, size: 14, points: 250 },
+    };
+
+    function resizeCanvas() {
+      canvas.width = canvas.clientWidth * devicePixelRatio;
+      canvas.height = canvas.clientHeight * devicePixelRatio;
+      ctx.scale(devicePixelRatio, devicePixelRatio);
+    }
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    function drawGrid() {
+      ctx.save();
+      ctx.globalAlpha = 0.06;
+      for (let x = 0; x < canvas.clientWidth; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.clientHeight); ctx.stroke();
+      }
+      for (let y = 0; y < canvas.clientHeight; y += 40) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.clientWidth, y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawTarget(t) {
+      ctx.save();
+      // glow
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r * 1.6, 0, Math.PI*2);
+      ctx.fillStyle = `rgba(255,255,255,${0.05 + Math.abs(Math.sin(performance.now()/300))*0.12})`;
+      ctx.fill();
+      // main circle
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI*2);
+      ctx.fillStyle = "#ff5f80";
+      ctx.fill();
+      // inner
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, Math.max(4, t.r*0.5), 0, Math.PI*2);
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function spawnTarget(level) {
+      const conf = LEVELS[level];
+      const side = Math.floor(Math.random()*4);
+      const margin = 40;
+      let x,y,vx,vy;
+      const speed = conf.speed * (0.8 + Math.random()*0.8);
+      if (side===0){x=-margin; y=Math.random()*canvas.clientHeight; vx=speed; vy=(canvas.clientHeight/2-y)*0.002*speed;}
+      else if (side===1){x=Math.random()*canvas.clientWidth; y=-margin; vy=speed; vx=(canvas.clientWidth/2-x)*0.002*speed;}
+      else if (side===2){x=canvas.clientWidth+margin; y=Math.random()*canvas.clientHeight; vx=-speed; vy=(canvas.clientHeight/2-y)*0.002*speed;}
+      else {x=Math.random()*canvas.clientWidth; y=canvas.clientHeight+margin; vy=-speed; vx=(canvas.clientWidth/2-x)*0.002*speed;}
+      targets.push({x,y,vx,vy,r:conf.size,life:4000});
+    }
+
+    function step(now){
+      const elapsed = (now-startTime)/1000;
+      timeLeft = Math.max(0, 30 - Math.floor(elapsed));
+      document.getElementById("timeLeft").textContent = timeLeft;
+      if(timeLeft<=0){ stopGame(); return; }
+
+      const level = document.getElementById("levelSelect").value;
+      const conf = LEVELS[level];
+      if(now-lastSpawn > conf.spawnInterval){
+        spawnTarget(level);
+        lastSpawn = now;
+      }
+
+      // update targets
+      const dt = 16/1000;
+      for(let i=targets.length-1;i>=0;i--){
+        const t=targets[i];
+        t.x+=t.vx*dt; t.y+=t.vy*dt; t.life-=16;
+        if(t.life<=0 || t.x<-200||t.x>canvas.clientWidth+200||t.y<-200||t.y>canvas.clientHeight+200){
+          targets.splice(i,1);
+          misses++; document.getElementById("misses").textContent=misses;
+        }
+      }
+
+      ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+      drawGrid();
+      targets.forEach(drawTarget);
+      rafId=requestAnimationFrame(step);
+    }
+
+    canvas.addEventListener("click", (e)=>{
+      if(!running) return;
+      const rect=canvas.getBoundingClientRect();
+      const x=e.clientX-rect.left, y=e.clientY-rect.top;
+      let hit=false;
+      for(let i=0;i<targets.length;i++){
+        const t=targets[i];
+        const dx=t.x-x, dy=t.y-y;
+        if(dx*dx+dy*dy <= (t.r*1.6)*(t.r*1.6)){
+          targets.splice(i,1);
+          score+=LEVELS[document.getElementById("levelSelect").value].points;
+          hits++;
+          document.getElementById("score").textContent=score;
+          document.getElementById("hits").textContent=hits;
+          hit=true; break;
+        }
+      }
+      if(!hit){ misses++; document.getElementById("misses").textContent=misses; }
+    });
+
+    function startGame(){
+      running=true;
+      score=hits=misses=0;
+      document.getElementById("score").textContent=score;
+      document.getElementById("hits").textContent=hits;
+      document.getElementById("misses").textContent=misses;
+      timeLeft=30;
+      document.getElementById("timeLeft").textContent=timeLeft;
+      targets=[];
+      startTime=performance.now();
+      lastSpawn=0;
+      step(startTime);
+    }
+    function stopGame(){
+      running=false;
+      cancelAnimationFrame(rafId);
+      alert("Game over! Your score: "+score);
+    }
+
+    document.getElementById("startBtn").onclick=startGame;
+    document.getElementById("stopBtn").onclick=stopGame;
+  </script>
+</body>
+</html>
